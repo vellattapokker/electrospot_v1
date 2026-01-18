@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="description" content="Electrospot - Power Your Journey. Revolutionary solutions for the modern world.">
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Electrospot">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png" />
+
+  <title>Electrospot - Power Your Journey</title>
+  <link rel="manifest" href="manifest.json">
+
+  <!-- Preload critical assets -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+
+  <style>
+    body {
+      margin: 0;
+      background-color: #FFFFFF;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    .loading-container {
+      position: relative;
+      width: 150px;
+      height: 150px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    /* Rotating Gradient Ring */
+    .spinner-ring {
+      position: absolute;
+      width: 100px;
+      height: 100px;
+      border-radius: 50%;
+      background: conic-gradient(from 0deg, rgba(34, 139, 34, 0) 0%, #228B22 100%);
+      animation: spin 1s linear infinite;
+      /* Masking to create the ring effect */
+      -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), black calc(100% - 4px));
+      mask: radial-gradient(farthest-side, transparent calc(100% - 4px), black calc(100% - 4px));
+    }
+
+    /* Pulsing Logo */
+    .logo-container {
+      position: relative;
+      z-index: 1;
+      animation: pulse 0.8s ease-in-out infinite alternate;
+    }
+
+    .logo-container img {
+      width: 50px;
+      height: 50px;
+      object-fit: contain;
+    }
+
+    /* Text below */
+    .loading-text {
+      position: absolute;
+      bottom: -40px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 16px;
+      font-weight: 500;
+      color: #111827;
+      letter-spacing: 0.5px;
+      white-space: nowrap;
+    }
+
+    @keyframes spin {
+      from {
+        transform: rotate(0deg);
+      }
+
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    @keyframes pulse {
+      from {
+        transform: scale(1);
+      }
+
+      to {
+        transform: scale(1.1);
+      }
+    }
+  </style>
+
+  <!-- Google Maps JavaScript API - Loaded asynchronously for better performance -->
+  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyCKX9zla0sONICgJiQZ0EWSl-Ta3cDNTGU&loading=async" async
+    defer></script>
+</head>
+
+<body>
+  <!-- Loading indicator -->
+  <div class="loading-container" id="loading">
+    <div class="spinner-ring"></div>
+    <div class="logo-container">
+      <img src="logo.png" alt="ElectroSpot Logo">
+    </div>
+    <!-- Optional: Display text if desired, matching Flutter widget's capability -->
+    <!-- <div class="loading-text">Getting things ready...</div> -->
+  </div>
+
+  <script>
+    // Hide loading screen when Flutter app is ready
+    window.addEventListener('flutter-first-frame', function () {
+      const loading = document.getElementById('loading');
+      if (loading) {
+        loading.style.display = 'none';
+      }
+    });
+
+    // Handle logo loading error - fallback to SVG
+    window.addEventListener('DOMContentLoaded', function () {
+      const logoImg = document.querySelector('.loading-logo img');
+      if (logoImg) {
+        logoImg.onerror = function () {
+          console.log('Logo failed to load, using fallback SVG');
+          this.outerHTML = '<svg viewBox="0 0 24 24" fill="#228B22" style="width: 70px; height: 70px;"><path d="M15.5 1h-8l-5.5 9h5.5l-3.5 13 13-12h-6.5z"/></svg>';
+        };
+        logoImg.onload = function () {
+          console.log('Logo loaded successfully');
+        };
+      }
+    });
+  </script>
+
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+
+</html>

@@ -1,0 +1,75 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudFront Response Headers Policy for Security Headers'
+
+Parameters:
+  DistributionId:
+    Type: String
+    Description: 'CloudFront Distribution ID to attach the policy to'
+
+Resources:
+  # CloudFront Response Headers Policy
+  SecurityHeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: ElectrospotSecurityHeaders
+        Comment: 'Security headers for Electrospot application'
+        SecurityHeadersConfig:
+          # Clickjacking Protection
+          FrameOptions:
+            FrameOption: DENY
+            Override: true
+          # Content Type Sniffing Prevention
+          ContentTypeOptions:
+            Override: true
+          # Strict Transport Security
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 31536000
+            IncludeSubdomains: true
+            Preload: true
+            Override: true
+          # XSS Protection
+          XSSProtection:
+            ModeBlock: true
+            Protection: true
+            Override: true
+          # Referrer Policy
+          ReferrerPolicy:
+            ReferrerPolicy: strict-origin-when-cross-origin
+            Override: true
+        CustomHeadersConfig:
+          Items:
+            # Content Security Policy
+            - Header: Content-Security-Policy
+              Value: "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://maps.googleapis.com https://*.googleapis.com; object-src 'none'; base-uri 'self'; frame-src 'self' https://maps.googleapis.com; frame-ancestors 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://maps.googleapis.com https://*.googleapis.com;"
+              Override: true
+            # Permissions Policy
+            - Header: Permissions-Policy
+              Value: "geolocation=(), microphone=(), camera=()"
+              Override: true
+            # Remove Server header
+            - Header: Server
+              Value: ""
+              Override: true
+            - Header: X-Powered-By
+              Value: ""
+              Override: true
+
+  # Attach policy to CloudFront Distribution
+  CloudFrontDistributionAssociation:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
+    Condition: AttachToDistribution
+
+Conditions:
+  AttachToDistribution: !Not [!Equals [!Ref DistributionId, '']]
+
+Outputs:
+  ResponseHeadersPolicyId:
+    Description: 'ID of the Response Headers Policy'
+    Value: !Ref SecurityHeadersPolicy
+    Export:
+      Name: !Sub '${AWS::StackName}-PolicyId'
+
