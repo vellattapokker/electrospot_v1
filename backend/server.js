@@ -20,6 +20,10 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 require('dotenv').config();
 
+// Import Trip utilities
+const { searchExternalStations } = require('./utils/serper');
+const { evaluateSmartSuggestions, planRouteWithStops } = require('./utils/trip_logic');
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
@@ -30,17 +34,17 @@ const corsOptions = {
   origin: function (origin, callback) {
     // Allow requests with no origin (mobile apps, Postman, etc.)
     if (!origin) return callback(null, true);
-    
+
     // In development, allow all origins
     if (process.env.NODE_ENV !== 'production') {
       return callback(null, true);
     }
-    
+
     // In production, specify allowed origins
-    const allowedOrigins = process.env.ALLOWED_ORIGINS 
+    const allowedOrigins = process.env.ALLOWED_ORIGINS
       ? process.env.ALLOWED_ORIGINS.split(',')
       : [];
-    
+
     if (allowedOrigins.indexOf(origin) !== -1 || allowedOrigins.length === 0) {
       callback(null, true);
     } else {
@@ -61,16 +65,25 @@ app.use(express.json());
 /**
  * Create PostgreSQL connection pool
  */
+const poolConfig = process.env.DATABASE_URL
+  ? {
+    connectionString: process.env.DATABASE_URL,
+    ssl: { rejectUnauthorized: false }
+  }
+  : {
+    host: process.env.DB_HOST,
+    port: process.env.DB_PORT || 6543,
+    user: process.env.DB_USER || 'postgres',
+    password: process.env.DB_PASSWORD,
+    database: process.env.DB_NAME || 'postgres',
+    ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+  };
+
 const pool = new Pool({
-  host: process.env.DB_HOST,
-  port: process.env.DB_PORT || 5432,
-  user: process.env.DB_USER || 'postgres',
-  password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME || 'postgres',
-  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+  ...poolConfig,
   max: 10, // Max clients in pool
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 2000,
+  connectionTimeoutMillis: 5000,
 });
 
 // Test database connection
@@ -101,10 +114,23 @@ const authenticateToken = async (req, res, next) => {
     const decoded = jwt.verify(token, JWT_SECRET);
     req.userId = decoded.userId;
     req.userEmail = decoded.email;
+    req.isAdmin = decoded.isAdmin || false;
     next();
   } catch (error) {
     return res.status(403).json({ error: 'Invalid or expired token' });
   }
+};
+
+/**
+ * Admin authentication middleware
+ */
+const authenticateAdmin = (req, res, next) => {
+  authenticateToken(req, res, () => {
+    if (!req.isAdmin) {
+      return res.status(403).json({ error: 'Admin access required' });
+    }
+    next();
+  });
 };
 
 // ==================== Authentication Routes ====================
@@ -121,18 +147,18 @@ app.post('/auth/register', async (req, res) => {
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'Name, email, and password are required' });
     }
-    
+
     // Validate phone number
     if (!phone || phone === null || phone === undefined || phone === '') {
       return res.status(400).json({ error: 'Phone number is required' });
     }
-    
+
     const phoneTrimmed = String(phone).trim();
-    
+
     if (phoneTrimmed === '' || phoneTrimmed.length === 0) {
       return res.status(400).json({ error: 'Phone number cannot be empty' });
     }
-    
+
     // Validate phone number format (at least 10 digits)
     const digitsOnly = phoneTrimmed.replace(/[^\d+]/g, '').replace(/\+/g, '');
     if (digitsOnly.length < 10) {
@@ -155,7 +181,7 @@ app.post('/auth/register', async (req, res) => {
     // Insert new user
     // PostgreSQL uses RETURNING * to get the inserted row
     const result = await pool.query(
-      'INSERT INTO users (name, email, password, phone, created_at) VALUES ($1, $2, $3, $4, NOW()) RETURNING id, name, email, phone',
+      'INSERT INTO users (name, email, password, phone, is_admin, created_at) VALUES ($1, $2, $3, $4, FALSE, NOW()) RETURNING id, name, email, phone, is_admin',
       [name, email, hashedPassword, phoneTrimmed]
     );
 
@@ -163,7 +189,7 @@ app.post('/auth/register', async (req, res) => {
 
     // Generate JWT token
     const token = jwt.sign(
-      { userId: newUser.id, email: email },
+      { userId: newUser.id, email: email, isAdmin: false },
       JWT_SECRET,
       { expiresIn: '7d' }
     );
@@ -180,19 +206,19 @@ app.post('/auth/register', async (req, res) => {
     });
   } catch (error) {
     console.error('Registration error:', error.message);
-    
+
     // Check key constraint violations (23505 is unique_violation)
     if (error.code === '23505') {
-       return res.status(400).json({ error: 'User with this email or phone already exists' });
+      return res.status(400).json({ error: 'User with this email or phone already exists' });
     }
 
     if (error.code === '23502') { // not_null_violation
-      return res.status(400).json({ 
+      return res.status(400).json({
         error: 'Missing required fields'
       });
     }
-    
-    res.status(500).json({ 
+
+    res.status(500).json({
       error: 'Internal server error',
       ...(process.env.NODE_ENV === 'development' && { details: error.message })
     });
@@ -213,7 +239,7 @@ app.post('/auth/login', async (req, res) => {
 
     // Find user
     const users = await pool.query(
-      'SELECT id, name, email, password FROM users WHERE email = $1',
+      'SELECT id, name, email, password, is_admin FROM users WHERE email = $1',
       [email]
     );
 
@@ -231,7 +257,7 @@ app.post('/auth/login', async (req, res) => {
 
     // Generate JWT token
     const token = jwt.sign(
-      { userId: user.id, email: user.email },
+      { userId: user.id, email: user.email, isAdmin: user.is_admin },
       JWT_SECRET,
       { expiresIn: '7d' }
     );
@@ -242,7 +268,8 @@ app.post('/auth/login', async (req, res) => {
       user: {
         id: user.id,
         name: user.name,
-        email: user.email
+        email: user.email,
+        isAdmin: user.is_admin
       }
     });
   } catch (error) {
@@ -334,7 +361,26 @@ app.get('/stations/search', async (req, res) => {
 
     const stations = await pool.query(query, [parseFloat(latitude), parseFloat(longitude), parseFloat(radius)]);
 
-    res.json(stations.rows);
+    let results = stations.rows;
+
+    // If we have few results from our database, trigger external search via Serper
+    if (results.length < 5) {
+      try {
+        console.log(`🔍 Low result count (${results.length}). Triggering external discovery via Serper...`);
+        const externalStations = await searchExternalStations(latitude, longitude, radius);
+
+        // Merge results: only add external stations if they are not already in our DB (basic name matching)
+        const dbNames = new Set(results.map(s => s.name.toLowerCase()));
+        const uniqueExternal = externalStations.filter(s => !dbNames.has(s.name.toLowerCase()));
+
+        results = [...results, ...uniqueExternal];
+        console.log(`✅ Added ${uniqueExternal.length} external stations.`);
+      } catch (externalError) {
+        console.error('⚠️ External search failed:', externalError.message);
+      }
+    }
+
+    res.json(results);
   } catch (error) {
     console.error('Error searching stations:', error);
     res.status(500).json({ error: 'Internal server error' });
@@ -370,7 +416,7 @@ app.post('/bookings', authenticateToken, async (req, res) => {
     }
 
     // Create booking
-    const endTime = duration 
+    const endTime = duration
       ? new Date(new Date(start_time).getTime() + duration * 60000)
       : null;
 
@@ -538,6 +584,344 @@ app.put('/users/profile', authenticateToken, async (req, res) => {
   }
 });
 
+// ==================== Admin Routes ====================
+
+/**
+ * GET /admin/stats
+ * Get system statistics
+ */
+app.get('/admin/stats', authenticateAdmin, async (req, res) => {
+  try {
+    const userCount = await pool.query('SELECT COUNT(*) FROM users');
+    const stationCount = await pool.query('SELECT COUNT(*) FROM charging_stations');
+    const bookingCount = await pool.query('SELECT COUNT(*) FROM bookings');
+    const activeBookingCount = await pool.query("SELECT COUNT(*) FROM bookings WHERE status = 'active'");
+
+    res.json({
+      totalUsers: parseInt(userCount.rows[0].count),
+      totalStations: parseInt(stationCount.rows[0].count),
+      totalBookings: parseInt(bookingCount.rows[0].count),
+      activeBookings: parseInt(activeBookingCount.rows[0].count)
+    });
+  } catch (error) {
+    console.error('Error fetching admin stats:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * GET /admin/users
+ * Get all users
+ */
+app.get('/admin/users', authenticateAdmin, async (req, res) => {
+  try {
+    const users = await pool.query(
+      'SELECT id, name, email, phone, is_admin, created_at FROM users ORDER BY created_at DESC'
+    );
+    res.json(users.rows);
+  } catch (error) {
+    console.error('Error fetching admin users:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * POST /admin/stations
+ * Create a new station
+ */
+app.post('/admin/stations', authenticateAdmin, async (req, res) => {
+  try {
+    const { name, address, latitude, longitude, connector_type, power_output_kw, price_per_kwh } = req.body;
+
+    const result = await pool.query(
+      'INSERT INTO charging_stations (name, address, latitude, longitude, status, connector_type, power_output_kw, price_per_kwh, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW()) RETURNING *',
+      [name, address, latitude, longitude, 'available', connector_type, power_output_kw, price_per_kwh]
+    );
+
+    res.status(201).json(result.rows[0]);
+  } catch (error) {
+    console.error('Error creating station:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * PUT /admin/stations/:id
+ * Update a station
+ */
+app.put('/admin/stations/:id', authenticateAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, address, latitude, longitude, status, connector_type, power_output_kw, price_per_kwh } = req.body;
+
+    const result = await pool.query(
+      'UPDATE charging_stations SET name = $1, address = $2, latitude = $3, longitude = $4, status = $5, connector_type = $6, power_output_kw = $7, price_per_kwh = $8, updated_at = NOW() WHERE id = $9 RETURNING *',
+      [name, address, latitude, longitude, status, connector_type, power_output_kw, price_per_kwh, id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Station not found' });
+    }
+
+    res.json(result.rows[0]);
+  } catch (error) {
+    console.error('Error updating station:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * DELETE /admin/stations/:id
+ * Delete a station
+ */
+app.delete('/admin/stations/:id', authenticateAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const result = await pool.query('DELETE FROM charging_stations WHERE id = $1', [id]);
+
+    if (result.rowCount === 0) {
+      return res.status(404).json({ error: 'Station not found' });
+    }
+
+    res.json({ message: 'Station deleted successfully' });
+  } catch (error) {
+    console.error('Error deleting station:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * GET /admin/bookings
+ * Get all bookings
+ */
+app.get('/admin/bookings', authenticateAdmin, async (req, res) => {
+  try {
+    const bookings = await pool.query(
+      `SELECT b.*, u.name as user_name, u.email as user_email, cs.name as station_name 
+       FROM bookings b
+       JOIN users u ON b.user_id = u.id
+       JOIN charging_stations cs ON b.station_id = cs.id
+       ORDER BY b.created_at DESC`
+    );
+    res.json(bookings.rows);
+  } catch (error) {
+    console.error('Error fetching admin bookings:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ==================== Trip Planner Routes ====================
+
+/**
+ * POST /trips/plan
+ * Create a new trip plan
+ */
+app.post('/trips/plan', authenticateToken, async (req, res) => {
+  try {
+    const {
+      start_location,
+      destination,
+      battery_start_pct,
+      vehicle_id,
+      vehicle_range_km
+    } = req.body;
+
+    if (!start_location || !destination || battery_start_pct === undefined) {
+      return res.status(400).json({ error: 'Start location, destination, and battery level are required' });
+    }
+
+    // Plan route with charging stops
+    const routePlan = await planRouteWithStops(
+      start_location,
+      destination,
+      battery_start_pct,
+      vehicle_range_km || 300
+    );
+
+    // Save trip to DB
+    const result = await pool.query(
+      `INSERT INTO trips (
+        user_id, vehicle_id, 
+        start_location_lat, start_location_lng, 
+        destination_lat, destination_lng, 
+        battery_start_pct, battery_current_pct, 
+        status, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', NOW()) RETURNING *`,
+      [
+        req.userId,
+        vehicle_id || null,
+        start_location.lat, start_location.lng,
+        destination.lat, destination.lng,
+        battery_start_pct,
+        battery_start_pct
+      ]
+    );
+
+    const trip = result.rows[0];
+
+    // Save planned stops as waypoints
+    for (const stop of routePlan.stops) {
+      await pool.query(
+        `INSERT INTO trip_waypoints (
+          trip_id, type, suggestion_message, charge_duration_mins
+        ) VALUES ($1, 'suggested_stop', $2, $3)`,
+        [trip.id, `${stop.name} (${stop.power_kw}kW) — Charge for ~${stop.charge_duration_mins} mins`, stop.charge_duration_mins]
+      );
+    }
+
+    res.status(201).json({
+      trip: trip,
+      route_plan: routePlan,
+    });
+  } catch (error) {
+    console.error('Error planning trip:', error);
+    res.status(500).json({ error: 'Internal server error', details: error.message });
+  }
+});
+
+/**
+ * POST /trips/route-preview
+ * Preview a route plan without saving (lightweight)
+ */
+app.post('/trips/route-preview', authenticateToken, async (req, res) => {
+  try {
+    const { start_location, destination, battery_pct, vehicle_range_km } = req.body;
+
+    if (!start_location || !destination || battery_pct === undefined) {
+      return res.status(400).json({ error: 'Start location, destination, and battery level are required' });
+    }
+
+    const routePlan = await planRouteWithStops(
+      start_location,
+      destination,
+      battery_pct,
+      vehicle_range_km || 300
+    );
+
+    res.json(routePlan);
+  } catch (error) {
+    console.error('Error previewing route:', error);
+    res.status(500).json({ error: 'Internal server error', details: error.message });
+  }
+});
+
+/**
+ * POST /trips/:id/update
+ * Update live trip state and get AI suggestions
+ */
+app.post('/trips/:id/update', authenticateToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { current_location, battery_current_pct } = req.body;
+
+    if (!current_location || battery_current_pct === undefined) {
+      return res.status(400).json({ error: 'Current location and battery level are required' });
+    }
+
+    // Get trip
+    const trips = await pool.query(
+      'SELECT * FROM trips WHERE id = $1 AND user_id = $2 AND status = $3',
+      [id, req.userId, 'active']
+    );
+
+    if (trips.rows.length === 0) {
+      return res.status(404).json({ error: 'Active trip not found' });
+    }
+
+    const trip = trips.rows[0];
+
+    // Update trip state
+    await pool.query(
+      'UPDATE trips SET battery_current_pct = $1, updated_at = NOW() WHERE id = $2',
+      [battery_current_pct, id]
+    );
+
+    // Evaluate AI Suggestions
+    const suggestion = await evaluateSmartSuggestions(trip, current_location, battery_current_pct);
+
+    if (suggestion) {
+      // Record suggestion in waypoints
+      await pool.query(
+        `INSERT INTO trip_waypoints (
+          trip_id, station_id, type, suggestion_message, charge_duration_mins
+        ) VALUES ($1, $2, 'suggested_stop', $3, $4)`,
+        [id, suggestion.station.id.startsWith('ext_') ? null : suggestion.station.id, suggestion.message, suggestion.chargeDuration]
+      );
+    }
+
+    res.json({
+      trip_id: id,
+      suggestion: suggestion || null
+    });
+  } catch (error) {
+    console.error('Error updating trip:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * GET /trips/active
+ * Get current active trip
+ */
+app.get('/trips/active', authenticateToken, async (req, res) => {
+  try {
+    const trips = await pool.query(
+      'SELECT * FROM trips WHERE user_id = $1 AND status = $2 ORDER BY created_at DESC LIMIT 1',
+      [req.userId, 'active']
+    );
+
+    if (trips.rows.length === 0) {
+      return res.json(null);
+    }
+
+    // Get waypoints for this trip
+    const trip = trips.rows[0];
+    const waypoints = await pool.query(
+      'SELECT * FROM trip_waypoints WHERE trip_id = $1 ORDER BY created_at ASC',
+      [trip.id]
+    );
+
+    res.json({
+      ...trip,
+      waypoints: waypoints.rows
+    });
+  } catch (error) {
+    console.error('Error fetching active trip:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ==================== User Preferences Routes ====================
+
+app.get('/users/preferences', authenticateToken, async (req, res) => {
+  try {
+    const prefs = await pool.query('SELECT * FROM user_preferences WHERE user_id = $1', [req.userId]);
+    res.json(prefs.rows[0] || {});
+  } catch (error) {
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.put('/users/preferences', authenticateToken, async (req, res) => {
+  try {
+    const { food_preference, min_rating_filter, silent_mode } = req.body;
+    const result = await pool.query(
+      `INSERT INTO user_preferences (user_id, food_preference, min_rating_filter, silent_mode, updated_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (user_id) DO UPDATE SET
+       food_preference = EXCLUDED.food_preference,
+       min_rating_filter = EXCLUDED.min_rating_filter,
+       silent_mode = EXCLUDED.silent_mode,
+       updated_at = NOW()
+       RETURNING *`,
+      [req.userId, food_preference, min_rating_filter, silent_mode]
+    );
+    res.json(result.rows[0]);
+  } catch (error) {
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 // ==================== Health Check ====================
 
 app.get('/health', async (req, res) => {
@@ -547,6 +931,29 @@ app.get('/health', async (req, res) => {
   } catch (error) {
     res.status(500).json({ status: 'unhealthy', database: 'disconnected', error: error.message });
   }
+});
+
+// ==================== Error Handling ====================
+/**
+ * 404 Route handler
+ */
+app.use((req, res) => {
+  res.status(404).json({ error: 'Route not found' });
+});
+
+/**
+ * Global Error Handler
+ */
+app.use((err, req, res, next) => {
+  console.error(`Status [${err.status || 500}] - Error: ${err.message}`);
+
+  // Only reveal stack trace in development
+  const isProd = process.env.NODE_ENV === 'production';
+
+  res.status(err.status || 500).json({
+    error: isProd ? 'Internal Server Error' : err.message,
+    ...(!isProd && { stack: err.stack })
+  });
 });
 
 // ==================== Start Server ====================

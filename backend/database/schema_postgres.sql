@@ -92,3 +92,54 @@ CREATE TRIGGER update_stations_updated_at
     BEFORE UPDATE ON charging_stations
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
+
+-- User Preferences table
+CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    food_preference VARCHAR(255),
+    min_rating_filter DECIMAL(2, 1) DEFAULT 4.0,
+    silent_mode BOOLEAN DEFAULT FALSE,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Trips table
+CREATE TABLE IF NOT EXISTS trips (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+    start_location_lat DECIMAL(10, 8) NOT NULL,
+    start_location_lng DECIMAL(11, 8) NOT NULL,
+    destination_lat DECIMAL(10, 8) NOT NULL,
+    destination_lng DECIMAL(11, 8) NOT NULL,
+    battery_start_pct INTEGER NOT NULL,
+    battery_current_pct INTEGER NOT NULL,
+    status VARCHAR(50) DEFAULT 'active' CHECK (status IN ('active', 'completed', 'cancelled')),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Trip Waypoints (for suggestions and actual stops)
+CREATE TABLE IF NOT EXISTS trip_waypoints (
+    id SERIAL PRIMARY KEY,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    station_id INTEGER REFERENCES charging_stations(id),
+    type VARCHAR(50) CHECK (type IN ('suggested_stop', 'actual_stop')),
+    suggestion_message TEXT,
+    charge_duration_mins INTEGER,
+    arrival_battery_pct INTEGER,
+    departure_battery_pct INTEGER,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_trips_user ON trips (user_id);
+CREATE INDEX IF NOT EXISTS idx_trip_waypoints_trip ON trip_waypoints (trip_id);
+
+CREATE TRIGGER update_preferences_updated_at
+    BEFORE UPDATE ON user_preferences
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_trips_updated_at
+    BEFORE UPDATE ON trips
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
